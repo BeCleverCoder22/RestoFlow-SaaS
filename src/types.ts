@@ -1,5 +1,21 @@
-export type Role = 'OWNER' | 'ADMIN' | 'CASHIER' | 'WAITER' | 'KITCHEN';
+export type Role =
+  | 'OWNER'
+  | 'ADMIN'
+  | 'CASHIER'
+  | 'WAITER'
+  | 'KITCHEN'
+  | 'DELIVERY_DRIVER'
+  | 'SUPER_ADMIN';
+
 export type PlanId = 'starter' | 'pro' | 'enterprise';
+
+export interface CurrencyInfo {
+  code: string;
+  name: string;
+  symbol: string;
+  decimals: number;
+  countries: string[];
+}
 
 export interface SubscriptionPlan {
   id: PlanId;
@@ -18,6 +34,7 @@ export interface Tenant {
   name: string;
   slug: string;
   type: string;
+  country?: string;
   address?: string;
   phone?: string;
   email?: string;
@@ -27,6 +44,8 @@ export interface Tenant {
   subscription_status: string;
   billing_cycle_start?: string;
   billing_cycle_end?: string;
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 export interface AuthUser {
@@ -35,7 +54,7 @@ export interface AuthUser {
   name: string;
   email?: string;
   role: Role;
-  pin_code?: string;
+  isSuperAdmin?: boolean;
 }
 
 export interface SessionInfo {
@@ -49,6 +68,7 @@ export interface SessionInfo {
     tables: number;
     maxTables: number;
     lowStockAlerts: number;
+    pendingDeliveries?: number;
   };
 }
 
@@ -60,6 +80,11 @@ export interface Category {
   icon: string;
   sort_order: number;
   active: number;
+}
+
+export interface ProductOption {
+  name: string;
+  price_delta: number;
 }
 
 export interface Product {
@@ -75,6 +100,8 @@ export interface Product {
   station: 'cuisine' | 'bar' | 'froid' | 'comptoir';
   available: number;
   allergens: string;
+  variants_json?: string;
+  addons_json?: string;
 }
 
 export interface TableItem {
@@ -87,7 +114,9 @@ export interface TableItem {
   current_order_id: string | null;
   order_number?: string | null;
   order_total?: number | null;
+  order_currency?: string | null;
   order_status?: string | null;
+  order_created_at?: string | null;
 }
 
 export interface Reservation {
@@ -115,6 +144,8 @@ export interface OrderItem {
   unit_cost: number;
   tax_rate: number;
   notes: string;
+  variant_name?: string;
+  addons_json?: string;
   kitchen_status: 'pending' | 'preparing' | 'ready' | 'served';
   created_at: string;
 }
@@ -123,8 +154,10 @@ export interface Payment {
   id: string;
   order_id: string;
   invoice_number: string;
-  method: 'card' | 'cash' | 'meal_voucher' | 'transfer' | 'mixed';
+  method: 'card' | 'cash' | 'meal_voucher' | 'transfer' | 'mixed' | 'refund';
   amount: number;
+  currency?: string;
+  status?: string;
   tip_amount: number;
   cash_received: number;
   change_given: number;
@@ -139,6 +172,83 @@ export interface Payment {
   discount_amount?: number;
 }
 
+export interface DeliveryRecord {
+  id: string;
+  tenant_id: string;
+  order_id: string;
+  order_number?: string;
+  customer_name?: string;
+  customer_phone?: string;
+  total_amount?: number;
+  currency: string;
+  order_status?: string;
+  driver_id: string | null;
+  driver_name?: string | null;
+  driver_phone?: string | null;
+  driver_vehicle?: string | null;
+  driver_photo?: string | null;
+  driver_lat?: number | null;
+  driver_lng?: number | null;
+  driver_location_at?: string | null;
+  tracking_token: string;
+  status:
+    | 'pending'
+    | 'assigned'
+    | 'accepted'
+    | 'preparing'
+    | 'ready_for_pickup'
+    | 'picked_up'
+    | 'in_transit'
+    | 'arrived'
+    | 'delivered'
+    | 'failed'
+    | 'cancelled';
+  pickup_address: string;
+  pickup_lat: number | null;
+  pickup_lng: number | null;
+  dropoff_address: string;
+  dropoff_lat: number | null;
+  dropoff_lng: number | null;
+  distance_km: number | null;
+  delivery_fee: number;
+  estimated_minutes: number | null;
+  incident_reason?: string;
+  incident_notes?: string;
+  created_at: string;
+  updated_at: string;
+  events?: Array<{ id: string; status: string; actor_name: string; note: string; created_at: string }>;
+  trail?: Array<{ lat: number; lng: number; accuracy: number | null; recorded_at: string }>;
+}
+
+export interface DeliveryDriver {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  name: string;
+  phone: string;
+  email: string;
+  photo_url: string;
+  vehicle_type: 'moto' | 'velo' | 'voiture' | 'scooter' | 'pied';
+  plate_number: string;
+  available: number;
+  active: number;
+  current_lat: number | null;
+  current_lng: number | null;
+  last_location_at: string | null;
+  delivered_count?: number;
+  active_count?: number;
+}
+
+export interface DeliveryZone {
+  id: string;
+  name: string;
+  base_fee: number;
+  per_km_fee: number;
+  max_distance_km: number;
+  min_order_amount: number;
+  active: number;
+}
+
 export interface Order {
   id: string;
   tenant_id: string;
@@ -150,6 +260,8 @@ export interface Order {
   customer_phone: string;
   delivery_address: string;
   delivery_fee: number;
+  currency?: string;
+  tracking_token?: string | null;
   status: 'draft' | 'sent_to_kitchen' | 'preparing' | 'ready' | 'served' | 'paid' | 'cancelled';
   payment_status: 'unpaid' | 'paid' | 'partial';
   subtotal: number;
@@ -157,6 +269,8 @@ export interface Order {
   discount_amount: number;
   tip_amount: number;
   total_amount: number;
+  refunded_amount?: number;
+  refund_reason?: string;
   total_cost: number;
   notes: string;
   waiter_name: string;
@@ -166,6 +280,8 @@ export interface Order {
   paid_at?: string;
   items: OrderItem[];
   payment?: Payment | null;
+  payments?: Payment[];
+  delivery?: DeliveryRecord | null;
 }
 
 export interface Ingredient {
@@ -211,6 +327,7 @@ export interface PurchaseOrder {
   supplier_name: string;
   status: 'draft' | 'ordered' | 'received' | 'cancelled';
   total_amount: number;
+  currency?: string;
   expected_date: string;
   received_at: string | null;
   notes: string;
@@ -230,10 +347,22 @@ export interface Employee {
   id: string;
   name: string;
   email: string;
-  pin_code: string;
   role: Role;
   phone: string;
   hourly_rate: number;
   active: number;
+  created_at: string;
+}
+
+export interface AuditLog {
+  id: string;
+  tenant_id: string;
+  user_id: string;
+  user_name: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  details: string;
+  ip_address: string;
   created_at: string;
 }

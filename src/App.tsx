@@ -2,18 +2,23 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Bell,
+  Bike,
   BookOpen,
   ChefHat,
   CreditCard,
   FileSpreadsheet,
+  History,
   KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
   Package,
   Receipt,
+  ShieldCheck,
   ShoppingCart,
   Store,
+  Truck,
   Users,
   Utensils,
   UtensilsCrossed,
@@ -21,7 +26,7 @@ import {
 } from 'lucide-react';
 import { api, getStoredToken, setStoredToken } from './api';
 import type { Order, Role, SessionInfo } from './types';
-import { ROLE_BADGE_CLASSES, ROLE_LABELS } from './utils/format';
+import { formatDateTime, ROLE_BADGE_CLASSES, ROLE_LABELS } from './utils/format';
 import { AuthScreen } from './components/AuthScreen';
 import { DashboardView } from './components/DashboardView';
 import { PosView } from './components/PosView';
@@ -33,60 +38,103 @@ import { InventorySuppliersView } from './components/InventorySuppliersView';
 import { EmployeesView } from './components/EmployeesView';
 import { ReportsView } from './components/ReportsView';
 import { SubscriptionSettingsView } from './components/SubscriptionSettingsView';
+import { DeliveriesDashboardView } from './components/DeliveriesDashboardView';
+import { DriverView } from './components/DriverView';
+import { PublicTrackingView } from './components/PublicTrackingView';
+import { AuditLogsView } from './components/AuditLogsView';
+import { SuperAdminView } from './components/SuperAdminView';
 
 function defaultTabForRole(role: Role): string {
+  if (role === 'SUPER_ADMIN') return 'super_admin';
+  if (role === 'DELIVERY_DRIVER') return 'driver_portal';
   if (role === 'KITCHEN') return 'kds';
   if (role === 'CASHIER') return 'pos';
   if (role === 'WAITER') return 'tables';
   return 'dashboard';
 }
 
+function getInitialTrackingToken(): string | null {
+  const pathMatch = window.location.pathname.match(/^\/track\/([A-Za-z0-9_-]+)$/);
+  if (pathMatch) return pathMatch[1];
+  const params = new URLSearchParams(window.location.search);
+  return params.get('track');
+}
+
+interface NotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  read_at: string | null;
+  created_at: string;
+}
+
 export function App() {
+  const [publicTrackToken, setPublicTrackToken] = useState<string | null>(() => getInitialTrackingToken());
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [checking, setChecking] = useState(true);
   const [activeTab, setActiveTab] = useState<string>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  // Cross-view contextual states
   const [posTableId, setPosTableId] = useState<string | null>(null);
   const [payOrderFromPos, setPayOrderFromPos] = useState<Order | null>(null);
 
-  // Quick PIN switch modal
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [notifOpen, setNotifOpen] = useState(false);
+
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState<string | null>(null);
 
-  // Upgrade modal
   const [upgradeModalMsg, setUpgradeModalMsg] = useState<string | null>(null);
 
-  const loadSession = useCallback(async (resetTab = false) => {
-    const token = getStoredToken();
-    if (!token) {
-      setSession(null);
-      setChecking(false);
-      return;
-    }
+  const loadNotifications = useCallback(async () => {
     try {
-      const me = await api<SessionInfo>('/auth/me');
-      setSession(me);
-      if (resetTab) {
-        setActiveTab(defaultTabForRole(me.user.role));
-      } else {
-        setActiveTab((prev) => (me.permissions.includes(prev) ? prev : defaultTabForRole(me.user.role)));
-      }
+      const res = await api<{ notifications: NotificationItem[] }>('/notifications');
+      setNotifications(res.notifications);
     } catch {
-      setStoredToken(null);
-      setSession(null);
-    } finally {
-      setChecking(false);
+      // ignore
     }
   }, []);
+
+  const loadSession = useCallback(
+    async (resetTab = false) => {
+      const token = getStoredToken();
+      if (!token) {
+        setSession(null);
+        setChecking(false);
+        return;
+      }
+      try {
+        const me = await api<SessionInfo>('/auth/me');
+        setSession(me);
+        if (resetTab) {
+          setActiveTab(defaultTabForRole(me.user.role));
+        } else {
+          setActiveTab((prev) =>
+            me.permissions.includes(prev) ? prev : defaultTabForRole(me.user.role)
+          );
+        }
+        loadNotifications();
+      } catch {
+        setStoredToken(null);
+        setSession(null);
+      } finally {
+        setChecking(false);
+      }
+    },
+    [loadNotifications]
+  );
 
   useEffect(() => {
     loadSession(true);
   }, [loadSession]);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await api('/auth/logout', { method: 'POST', body: '{}' });
+    } catch {
+      // ignore
+    }
     setStoredToken(null);
     setSession(null);
   };
@@ -109,6 +157,23 @@ export function App() {
     }
   };
 
+  // Page publique de suivi client (sans authentification requise)
+  if (publicTrackToken) {
+    return (
+      <PublicTrackingView
+        trackingToken={publicTrackToken}
+        onBack={
+          session
+            ? () => {
+                setPublicTrackToken(null);
+                window.history.replaceState({}, '', '/');
+              }
+            : undefined
+        }
+      />
+    );
+  }
+
   if (checking) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-950 text-white">
@@ -126,11 +191,20 @@ export function App() {
 
   const perms = session.permissions;
   const navItems = [
+    { id: 'super_admin', label: 'Super Admin SaaS', icon: ShieldCheck, perm: 'super_admin' },
+    { id: 'driver_portal', label: 'Mes Livraisons (GPS)', icon: Bike, perm: 'driver_portal' },
     { id: 'dashboard', label: 'Tableau de bord', icon: LayoutDashboard, perm: 'stats' },
     { id: 'pos', label: 'Prise de commande (POS)', icon: ShoppingCart, perm: 'pos' },
     { id: 'tables', label: 'Tables & Réservations', icon: Utensils, perm: 'tables' },
     { id: 'kds', label: 'Écran Cuisine (KDS)', icon: ChefHat, perm: 'kds' },
     { id: 'orders', label: 'Commandes & Caisse', icon: Receipt, perm: 'orders' },
+    {
+      id: 'deliveries',
+      label: 'Livraisons & Livreurs',
+      icon: Truck,
+      perm: 'deliveries',
+      badge: session.usage.pendingDeliveries && session.usage.pendingDeliveries > 0 ? session.usage.pendingDeliveries : undefined,
+    },
     { id: 'menu', label: 'Menus & Produits', icon: BookOpen, perm: 'menu' },
     {
       id: 'inventory',
@@ -141,17 +215,18 @@ export function App() {
     },
     { id: 'employees', label: 'Équipe & Rôles', icon: Users, perm: 'employees' },
     { id: 'reports', label: 'Rapports Performance', icon: FileSpreadsheet, perm: 'reports' },
-    { id: 'subscription', label: 'Abonnement & Réglages', icon: CreditCard, perm: 'subscription' },
+    { id: 'audit', label: 'Journal d’audit', icon: History, perm: 'audit' },
+    { id: 'subscription', label: 'Abonnement & Devise', icon: CreditCard, perm: 'subscription' },
   ].filter((item) => perms.includes(item.perm));
 
   const mobileBottomItems = navItems.slice(0, 4);
+  const unreadNotifs = notifications.filter((n) => !n.read_at).length;
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col lg:flex-row">
       {/* SIDEBAR DESKTOP */}
       <aside className="hidden lg:flex lg:w-64 xl:w-72 bg-slate-950 text-slate-200 flex-col justify-between shrink-0 no-print">
-        <div className="p-4 space-y-6">
-          {/* Logo & Tenant */}
+        <div className="p-4 space-y-5 overflow-y-auto">
           <div className="p-3.5 rounded-2xl bg-slate-900 border border-slate-800 space-y-2">
             <div className="flex items-center gap-2.5">
               <div className="p-2 rounded-xl bg-orange-600 text-white">
@@ -161,13 +236,12 @@ export function App() {
                 <div className="font-extrabold text-white text-sm truncate">{session.tenant.name}</div>
                 <div className="text-[11px] text-slate-400 flex items-center gap-1.5">
                   <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Forfait {session.plan.name}
+                  {session.plan.name} • {session.tenant.currency}
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Navigation */}
           <nav className="space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -201,7 +275,6 @@ export function App() {
           </nav>
         </div>
 
-        {/* Footer utilisateur */}
         <div className="p-4 border-t border-slate-800 space-y-3">
           <div className="flex items-center justify-between">
             <div className="min-w-0">
@@ -214,26 +287,28 @@ export function App() {
                 {ROLE_LABELS[session.user.role]}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={() => setPinModalOpen(true)}
-              title="Changer d’employé (PIN)"
-              className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300"
-            >
-              <KeyRound className="w-4 h-4" />
-            </button>
+            {session.user.role !== 'SUPER_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(true)}
+                title="Changer d’employé (PIN)"
+                className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-300"
+              >
+                <KeyRound className="w-4 h-4" />
+              </button>
+            )}
           </div>
           <button
             type="button"
             onClick={handleLogout}
             className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-rose-950/60 text-slate-300 hover:text-rose-300 text-xs font-bold flex items-center justify-center gap-2 transition"
           >
-            <LogOut className="w-3.5 h-3.5" /> Changer de restaurant / Quitter
+            <LogOut className="w-3.5 h-3.5" /> Changer d’espace / Quitter
           </button>
         </div>
       </aside>
 
-      {/* TIROIR MOBILE / TABLETTE */}
+      {/* TIROIR MOBILE */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 lg:hidden flex">
           <div className="w-72 bg-slate-950 text-slate-200 p-4 flex flex-col justify-between h-full overflow-y-auto">
@@ -296,7 +371,6 @@ export function App() {
 
       {/* CONTENU PRINCIPAL */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* TOPBAR */}
         <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-3 sticky top-0 z-30 no-print">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -314,6 +388,9 @@ export function App() {
                 <span className="hidden sm:inline-block text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-900 text-white">
                   {session.plan.name}
                 </span>
+                <span className="hidden sm:inline-block text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                  {session.tenant.currency}
+                </span>
               </div>
               <div className="text-[11px] text-slate-500 lg:hidden">
                 {session.user.name} • {ROLE_LABELS[session.user.role]}
@@ -321,7 +398,7 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 relative">
             {session.usage.lowStockAlerts > 0 && perms.includes('inventory') && (
               <button
                 type="button"
@@ -329,27 +406,78 @@ export function App() {
                 className="px-3 py-1.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1.5"
               >
                 <AlertTriangle className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{session.usage.lowStockAlerts} alerte(s) stock</span>
-                <span className="sm:hidden">{session.usage.lowStockAlerts}</span>
+                <span className="hidden sm:inline">{session.usage.lowStockAlerts} alerte(s)</span>
               </button>
             )}
+
             <button
               type="button"
-              onClick={() => setPinModalOpen(true)}
-              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+              onClick={() => {
+                setNotifOpen((v) => !v);
+                loadNotifications();
+              }}
+              className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 relative"
+              title="Notifications"
             >
-              <KeyRound className="w-3.5 h-3.5 text-orange-600" />
-              <span className="hidden sm:inline">Switch PIN</span>
+              <Bell className="w-4 h-4" />
+              {unreadNotifs > 0 && (
+                <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-orange-600 text-white text-[10px] font-extrabold flex items-center justify-center">
+                  {unreadNotifs}
+                </span>
+              )}
             </button>
+
+            {session.user.role !== 'SUPER_ADMIN' && (
+              <button
+                type="button"
+                onClick={() => setPinModalOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+              >
+                <KeyRound className="w-3.5 h-3.5 text-orange-600" />
+                <span className="hidden sm:inline">Switch PIN</span>
+              </button>
+            )}
+
+            {notifOpen && (
+              <div className="absolute right-0 top-12 w-80 bg-white rounded-2xl border border-slate-200 shadow-xl p-3 z-50 space-y-2 max-h-80 overflow-y-auto">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-800 px-1">
+                  <span>Notifications</span>
+                  <button type="button" onClick={() => setNotifOpen(false)} className="text-slate-400">
+                    Fermer
+                  </button>
+                </div>
+                {notifications.length === 0 ? (
+                  <p className="text-xs text-slate-400 p-3 text-center">Aucune notification récente.</p>
+                ) : (
+                  notifications.slice(0, 10).map((n) => (
+                    <button
+                      key={n.id}
+                      type="button"
+                      onClick={async () => {
+                        await api(`/notifications/${n.id}/read`, { method: 'PATCH', body: '{}' });
+                        loadNotifications();
+                      }}
+                      className={`w-full text-left p-2.5 rounded-xl text-xs border ${
+                        n.read_at ? 'bg-white border-slate-100 text-slate-500' : 'bg-orange-50 border-orange-200 text-slate-900'
+                      }`}
+                    >
+                      <div className="font-bold">{n.title}</div>
+                      <div className="text-[11px] opacity-85">{n.message}</div>
+                      <div className="text-[10px] opacity-60 mt-1">{formatDateTime(n.created_at)}</div>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
           </div>
         </header>
 
-        {/* ZONE VUE ACTIVE */}
         <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 overflow-x-hidden">
+          {activeTab === 'super_admin' && <SuperAdminView />}
+          {activeTab === 'driver_portal' && <DriverView />}
           {activeTab === 'dashboard' && (
             <DashboardView currency={session.tenant.currency} onNavigate={(t) => setActiveTab(t)} />
           )}
-
           {activeTab === 'pos' && (
             <PosView
               currency={session.tenant.currency}
@@ -365,7 +493,6 @@ export function App() {
               onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
             />
           )}
-
           {activeTab === 'tables' && (
             <TablesReservationsView
               currency={session.tenant.currency}
@@ -378,9 +505,7 @@ export function App() {
               onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
             />
           )}
-
           {activeTab === 'kds' && <KdsView />}
-
           {activeTab === 'orders' && (
             <OrdersPaymentsView
               tenant={session.tenant}
@@ -389,9 +514,14 @@ export function App() {
               onClearInitialPayOrder={() => setPayOrderFromPos(null)}
             />
           )}
-
+          {activeTab === 'deliveries' && (
+            <DeliveriesDashboardView
+              tenant={session.tenant}
+              onOpenTracking={(tok) => setPublicTrackToken(tok)}
+              onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
+            />
+          )}
           {activeTab === 'menu' && <MenuView currency={session.tenant.currency} />}
-
           {activeTab === 'inventory' && (
             <InventorySuppliersView
               currency={session.tenant.currency}
@@ -399,49 +529,52 @@ export function App() {
               onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
             />
           )}
-
           {activeTab === 'employees' && (
             <EmployeesView
               currency={session.tenant.currency}
               onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
             />
           )}
-
           {activeTab === 'reports' && (
             <ReportsView
               currency={session.tenant.currency}
               onRequireUpgrade={(msg) => setUpgradeModalMsg(msg)}
             />
           )}
-
+          {activeTab === 'audit' && <AuditLogsView />}
           {activeTab === 'subscription' && (
             <SubscriptionSettingsView onUpdated={() => loadSession(false)} />
           )}
         </main>
 
         {/* BARRE INFÉRIEURE MOBILE / TABLETTE */}
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 grid grid-cols-4 py-1.5 px-2 no-print">
-          {mobileBottomItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setPosTableId(null);
-                  setActiveTab(item.id);
-                }}
-                className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
-                  active ? 'text-orange-600' : 'text-slate-500'
-                }`}
-              >
-                <Icon className="w-5 h-5" />
-                <span className="truncate max-w-full px-1">{item.label.split(' ')[0]}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {mobileBottomItems.length > 0 && (
+          <nav
+            className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 grid py-1.5 px-2 no-print"
+            style={{ gridTemplateColumns: `repeat(${mobileBottomItems.length}, minmax(0, 1fr))` }}
+          >
+            {mobileBottomItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setPosTableId(null);
+                    setActiveTab(item.id);
+                  }}
+                  className={`py-1.5 rounded-xl flex flex-col items-center gap-0.5 text-[11px] font-bold ${
+                    active ? 'text-orange-600' : 'text-slate-500'
+                  }`}
+                >
+                  <Icon className="w-5 h-5" />
+                  <span className="truncate max-w-full px-1">{item.label.split(' ')[0]}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
 
       {/* MODAL SWITCH PIN RAPIDE */}
@@ -450,17 +583,12 @@ export function App() {
           <div className="bg-white rounded-3xl max-w-sm w-full p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
               <h3 className="font-extrabold text-slate-900">Changement rapide par PIN</h3>
-              <button
-                type="button"
-                onClick={() => setPinModalOpen(false)}
-                className="p-2 rounded-xl bg-slate-100"
-              >
+              <button type="button" onClick={() => setPinModalOpen(false)} className="p-2 rounded-xl bg-slate-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
             <p className="text-xs text-slate-500">
-              Saisissez le code PIN à 4 chiffres de l’employé (ex. démo : 1111 Propriétaire, 2222 Admin, 3333
-              Caissier, 4444 Serveur, 5555 Cuisine).
+              Saisissez le code PIN à 4 chiffres de l’employé (vérifié côté serveur par hash sécurisé).
             </p>
             {pinError && (
               <div className="p-2.5 rounded-xl bg-rose-50 text-rose-700 text-xs font-semibold">{pinError}</div>

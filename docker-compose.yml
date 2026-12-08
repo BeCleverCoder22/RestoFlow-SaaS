@@ -1,0 +1,36 @@
+services:
+  restoflow:
+    build: .
+    container_name: restoflow-saas
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      RESTOFLOW_SECRET: ${RESTOFLOW_SECRET:?RESTOFLOW_SECRET doit etre defini}
+      RESTOFLOW_DB_PATH: /app/data/restoflow.sqlite
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://app.restoflow.example}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      MOMO_WEBHOOK_SECRET: ${MOMO_WEBHOOK_SECRET:-}
+    volumes:
+      - restoflow_data:/app/data
+
+  # Base PostgreSQL 16 prête pour la montée en charge multi-instances (voir docs/POSTGRES_MIGRATION_AND_DEPLOYMENT.md)
+  postgres:
+    image: postgres:16-alpine
+    container_name: restoflow-postgres
+    restart: unless-stopped
+    profiles: ["postgres"]
+    environment:
+      POSTGRES_DB: restoflow
+      POSTGRES_USER: restoflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme_strong_password}
+    volumes:
+      - restoflow_pg:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+volumes:
+  restoflow_data:
+  restoflow_pg:

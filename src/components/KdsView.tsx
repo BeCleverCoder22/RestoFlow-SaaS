@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { BellRing, Check, CheckCircle2, ChefHat, Clock, Flame, RefreshCw, Truck, Utensils } from 'lucide-react';
+import { BellRing, Check, CheckCircle2, ChefHat, Clock, Flame, RefreshCw, Truck, Utensils, Wifi } from 'lucide-react';
 import { api } from '../api';
+import { createRealtimeSocket } from '../realtimeClient';
 import type { Order } from '../types';
 import { minutesSince, ORDER_TYPE_LABELS } from '../utils/format';
 
@@ -8,6 +9,7 @@ export const KdsView: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
   const [stationFilter, setStationFilter] = useState<string>('all');
   const [loading, setLoading] = useState(true);
+  const [wsConnected, setWsConnected] = useState(false);
   const [, setTick] = useState(0);
 
   const loadKitchen = useCallback(async () => {
@@ -21,10 +23,21 @@ export const KdsView: React.FC = () => {
 
   useEffect(() => {
     loadKitchen();
-    const poll = setInterval(loadKitchen, 5000);
+    const socket = createRealtimeSocket();
+    socket.on('connect', () => {
+      setWsConnected(true);
+      loadKitchen(); // Resynchronisation automatique après reconnexion
+    });
+    socket.on('disconnect', () => setWsConnected(false));
+    socket.on('kds:order_updated', () => {
+      loadKitchen();
+    });
+
+    const fallbackPoll = setInterval(loadKitchen, 15000);
     const clock = setInterval(() => setTick((t) => t + 1), 15000);
     return () => {
-      clearInterval(poll);
+      socket.disconnect();
+      clearInterval(fallbackPoll);
       clearInterval(clock);
     };
   }, [loadKitchen]);
@@ -56,17 +69,23 @@ export const KdsView: React.FC = () => {
 
   return (
     <div className="space-y-5">
-      {/* Header KDS */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-900 text-white p-4 sm:p-5 rounded-2xl shadow-md">
         <div className="flex items-center gap-3">
           <div className="p-2.5 rounded-xl bg-orange-500 text-white">
             <ChefHat className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="text-xl font-extrabold">Écran Cuisine (KDS) — Temps Réel</h2>
-            <p className="text-xs text-slate-300">
-              {visibleOrders.length} bon(s) actif(s) • Actualisation auto toutes les 5s
-            </p>
+            <h2 className="text-xl font-extrabold flex items-center gap-2">
+              Écran Cuisine (KDS)
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                  wsConnected ? 'bg-emerald-500/20 text-emerald-300' : 'bg-amber-500/20 text-amber-300'
+                }`}
+              >
+                <Wifi className="w-3 h-3" /> {wsConnected ? 'Temps réel Socket.IO' : 'Reconnexion...'}
+              </span>
+            </h2>
+            <p className="text-xs text-slate-300">{visibleOrders.length} bon(s) actif(s)</p>
           </div>
         </div>
 
@@ -94,7 +113,7 @@ export const KdsView: React.FC = () => {
             type="button"
             onClick={loadKitchen}
             className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200"
-            title="Rafraîchir maintenant"
+            title="Rafraîchir"
           >
             <RefreshCw className="w-4 h-4" />
           </button>
@@ -108,7 +127,7 @@ export const KdsView: React.FC = () => {
           <CheckCircle2 className="w-12 h-12 text-emerald-500 mx-auto mb-3" />
           <h3 className="text-lg font-bold text-slate-900">Aucune commande en attente</h3>
           <p className="text-sm text-slate-500 mt-1">
-            Toutes les commandes envoyées depuis la caisse apparaîtront ici instantanément.
+            Les commandes envoyées depuis la caisse apparaîtront ici instantanément.
           </p>
         </div>
       ) : (
@@ -138,7 +157,6 @@ export const KdsView: React.FC = () => {
                 }`}
               >
                 <div>
-                  {/* En-tête ticket cuisine */}
                   <div className={`px-4 py-3 flex items-center justify-between ${headerBg}`}>
                     <div>
                       <div className="flex items-center gap-2">
@@ -149,9 +167,7 @@ export const KdsView: React.FC = () => {
                             : `${ORDER_TYPE_LABELS[o.type]}${o.customer_name ? ` • ${o.customer_name}` : ''}`}
                         </span>
                       </div>
-                      <div className="text-[11px] opacity-90 mt-0.5">
-                        Serveur : {o.waiter_name || 'Comptoir'}
-                      </div>
+                      <div className="text-[11px] opacity-90 mt-0.5">Serveur : {o.waiter_name || 'Comptoir'}</div>
                     </div>
                     <div className="text-right">
                       <div className="flex items-center gap-1 font-extrabold text-base">
@@ -159,11 +175,7 @@ export const KdsView: React.FC = () => {
                         {mins} min
                       </div>
                       <span className="text-[10px] uppercase font-bold tracking-wider opacity-90">
-                        {o.status === 'ready'
-                          ? 'PRÊTE'
-                          : o.status === 'preparing'
-                          ? 'EN COURS'
-                          : 'NOUVELLE'}
+                        {o.status === 'ready' ? 'PRÊTE' : o.status === 'preparing' ? 'EN COURS' : 'NOUVELLE'}
                       </span>
                     </div>
                   </div>
@@ -174,7 +186,6 @@ export const KdsView: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Lignes de plats cliquables */}
                   <div className="p-3 space-y-2">
                     {o.filteredItems.map((it) => {
                       const done = it.kitchen_status === 'ready' || it.kitchen_status === 'served';
@@ -230,7 +241,6 @@ export const KdsView: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Boutons d'action globaux commande */}
                 <div className="p-3 border-t border-slate-100 bg-slate-50 grid grid-cols-2 gap-2">
                   {o.status === 'sent_to_kitchen' && (
                     <button

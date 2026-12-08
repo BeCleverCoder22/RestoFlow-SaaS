@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { db } from './db.js';
-import { hashPassword } from './auth.js';
+import { hashPassword, hashPin } from './auth.js';
 
 function isoDaysAgo(daysAgo: number, hour = 12, min = 30): string {
   const d = new Date();
@@ -14,8 +14,12 @@ function isoMinutesAgo(minutesAgo: number): string {
 }
 
 export function seedIfEmpty(): void {
-  const existing = db.prepare('SELECT COUNT(*) as cnt FROM tenants').get() as { cnt: number };
-  if (existing.cnt > 0) return;
+  const existing = db.prepare(`SELECT COUNT(*) as cnt FROM tenants WHERE type != 'platform'`).get() as { cnt: number };
+  if (existing.cnt > 0) {
+    // Assurer la présence du Super Admin plateforme même sur une DB existante
+    ensurePlatformAdmin();
+    return;
+  }
 
   const now = new Date().toISOString();
   const cycleStart = new Date();
@@ -24,14 +28,15 @@ export function seedIfEmpty(): void {
   cycleEnd.setMonth(cycleEnd.getMonth() + 1);
 
   const defaultPassHash = hashPassword('demo1234');
+  ensurePlatformAdmin();
 
   // =========================================================
   // TENANT 1 : Le Bistrot Lumière (Enterprise - Paris)
   // =========================================================
   const t1 = 'tenant-bistrot';
   db.prepare(
-    `INSERT INTO tenants (id, name, slug, type, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tenants (id, name, slug, type, country, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, latitude, longitude, created_at)
+     VALUES (?, ?, ?, ?, 'FR', ?, ?, ?, 'EUR', 10.0, 'enterprise', 'active', ?, ?, 48.8789, 2.3396, ?)`
   ).run(
     t1,
     'Le Bistrot Lumière',
@@ -40,45 +45,51 @@ export function seedIfEmpty(): void {
     '24 Rue des Martyrs, 75009 Paris',
     '01 42 85 19 40',
     'contact@bistrot-lumiere.fr',
-    'EUR',
-    10.0,
-    'enterprise',
-    'active',
     cycleStart.toISOString(),
     cycleEnd.toISOString(),
     isoDaysAgo(90)
   );
 
-  // Factures d'abonnement SaaS
   db.prepare(
-    `INSERT INTO subscription_invoices (id, tenant_id, plan_id, amount, status, period_start, period_end, invoice_number, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    'subinv-1',
-    t1,
-    'enterprise',
-    179,
-    'paid',
-    isoDaysAgo(30),
-    now,
-    'SAAS-2026-1041',
-    isoDaysAgo(30)
-  );
+    `INSERT INTO subscription_invoices (id, tenant_id, plan_id, amount, currency, status, provider, period_start, period_end, invoice_number, created_at)
+     VALUES (?, ?, ?, ?, 'EUR', ?, 'manual', ?, ?, ?, ?)`
+  ).run('subinv-1', t1, 'enterprise', 179, 'paid', isoDaysAgo(30), now, 'SAAS-2026-1041', isoDaysAgo(30));
 
-  // Employés (5 profils distincts)
+  // Employés (5 rôles initiaux + 2 livreurs DELIVERY_DRIVER)
   const t1Users = [
     { id: 'u1-owner', name: 'Claire Moreau', email: 'claire@bistrot-lumiere.fr', pin: '1111', role: 'OWNER', phone: '06 12 34 56 01', rate: 28 },
     { id: 'u1-admin', name: 'Thomas Laurent', email: 'thomas@bistrot-lumiere.fr', pin: '2222', role: 'ADMIN', phone: '06 12 34 56 02', rate: 22 },
     { id: 'u1-cashier', name: 'Sarah Benali', email: 'sarah@bistrot-lumiere.fr', pin: '3333', role: 'CASHIER', phone: '06 12 34 56 03', rate: 15.5 },
     { id: 'u1-waiter', name: 'Lucas Petit', email: 'lucas@bistrot-lumiere.fr', pin: '4444', role: 'WAITER', phone: '06 12 34 56 04', rate: 14.5 },
     { id: 'u1-kitchen', name: 'Chef Marc Dubois', email: 'marc@bistrot-lumiere.fr', pin: '5555', role: 'KITCHEN', phone: '06 12 34 56 05', rate: 20 },
+    { id: 'u1-driver1', name: 'Moussa Diallo', email: 'moussa@bistrot-lumiere.fr', pin: '6666', role: 'DELIVERY_DRIVER', phone: '06 44 55 66 01', rate: 14 },
+    { id: 'u1-driver2', name: 'Amélie Garnier', email: 'amelie@bistrot-lumiere.fr', pin: '7777', role: 'DELIVERY_DRIVER', phone: '06 44 55 66 02', rate: 14 },
   ];
   for (const u of t1Users) {
     db.prepare(
-      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, role, phone, hourly_rate, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-    ).run(u.id, t1, u.name, u.email, defaultPassHash, u.pin, u.role, u.phone, u.rate, isoDaysAgo(60));
+      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, pin_hash, role, phone, hourly_rate, active, created_at)
+       VALUES (?, ?, ?, ?, ?, '****', ?, ?, ?, ?, 1, ?)`
+    ).run(u.id, t1, u.name, u.email, defaultPassHash, hashPin(u.pin), u.role, u.phone, u.rate, isoDaysAgo(60));
   }
+
+  // Livreurs & zones de livraison
+  db.prepare(
+    `INSERT INTO delivery_drivers (id, tenant_id, user_id, name, phone, email, vehicle_type, plate_number, available, active, current_lat, current_lng, last_location_at, created_at)
+     VALUES ('drv1-1', ?, 'u1-driver1', 'Moussa Diallo', '06 44 55 66 01', 'moussa@bistrot-lumiere.fr', 'moto', 'AB-452-CD', 1, 1, 48.8778, 2.3371, ?, ?)`
+  ).run(t1, now, isoDaysAgo(30));
+  db.prepare(
+    `INSERT INTO delivery_drivers (id, tenant_id, user_id, name, phone, email, vehicle_type, plate_number, available, active, current_lat, current_lng, last_location_at, created_at)
+     VALUES ('drv1-2', ?, 'u1-driver2', 'Amélie Garnier', '06 44 55 66 02', 'amelie@bistrot-lumiere.fr', 'velo', '', 1, 1, 48.8802, 2.3415, ?, ?)`
+  ).run(t1, now, isoDaysAgo(20));
+
+  db.prepare(
+    `INSERT INTO delivery_zones (id, tenant_id, name, base_fee, per_km_fee, max_distance_km, min_order_amount, active)
+     VALUES ('dz1-1', ?, 'Paris Centre (0–3 km)', 2.5, 0.8, 3, 15, 1)`
+  ).run(t1);
+  db.prepare(
+    `INSERT INTO delivery_zones (id, tenant_id, name, base_fee, per_km_fee, max_distance_km, min_order_amount, active)
+     VALUES ('dz1-2', ?, 'Paris Élargi (3–8 km)', 4.0, 1.0, 8, 25, 1)`
+  ).run(t1);
 
   // Catégories
   const t1Cats = [
@@ -107,14 +118,14 @@ export function seedIfEmpty(): void {
     ).run(s.id, t1, s.name, s.contact, s.email, s.phone, s.addr, s.cat, s.days, 'Livraison matinale avant 9h');
   }
 
-  // Ingrédients (avec certains sous le seuil d'alerte pour démonstration immédiate)
+  // Ingrédients
   const t1Ingredients = [
     { id: 'ing1-entrecote', name: 'Entrecôte Charolaise', cat: 'Viandes', unit: 'kg', stock: 14.5, min: 6, cost: 18.5, sup: 'sup1-boucherie' },
-    { id: 'ing1-saumon', name: 'Pavé de Saumon Frais', cat: 'Poissons', unit: 'kg', stock: 2.2, min: 5, cost: 16.0, sup: 'sup1-rungis' }, // Alerte stock bas !
-    { id: 'ing1-burrata', name: 'Burrata des Pouilles 125g', cat: 'Produits laitiers', unit: 'unité', stock: 4, min: 10, cost: 2.4, sup: 'sup1-rungis' }, // Alerte stock bas !
+    { id: 'ing1-saumon', name: 'Pavé de Saumon Frais', cat: 'Poissons', unit: 'kg', stock: 2.2, min: 5, cost: 16.0, sup: 'sup1-rungis' },
+    { id: 'ing1-burrata', name: 'Burrata des Pouilles 125g', cat: 'Produits laitiers', unit: 'unité', stock: 4, min: 10, cost: 2.4, sup: 'sup1-rungis' },
     { id: 'ing1-tomate', name: 'Tomates Cœur de Bœuf', cat: 'Légumes', unit: 'kg', stock: 12, min: 4, cost: 3.2, sup: 'sup1-rungis' },
     { id: 'ing1-pdt', name: 'Pommes de terre Grenaille', cat: 'Légumes', unit: 'kg', stock: 28, min: 10, cost: 1.4, sup: 'sup1-rungis' },
-    { id: 'ing1-creme', name: 'Crème liquide 35%', cat: 'Produits laitiers', unit: 'L', stock: 0, min: 4, cost: 3.8, sup: 'sup1-rungis' }, // Rupture !
+    { id: 'ing1-creme', name: 'Crème liquide 35%', cat: 'Produits laitiers', unit: 'L', stock: 0, min: 4, cost: 3.8, sup: 'sup1-rungis' },
     { id: 'ing1-chocolat', name: 'Chocolat Noir Valrhona 70%', cat: 'Épicerie', unit: 'kg', stock: 6.5, min: 2, cost: 14.0, sup: 'sup1-rungis' },
     { id: 'ing1-vin', name: 'Côtes du Rhône AOC (75cl)', cat: 'Boissons', unit: 'unité', stock: 34, min: 12, cost: 5.5, sup: 'sup1-boissons' },
     { id: 'ing1-biere', name: 'Bière Blonde Artisanale (Fût 30L)', cat: 'Boissons', unit: 'L', stock: 55, min: 20, cost: 3.1, sup: 'sup1-boissons' },
@@ -127,14 +138,52 @@ export function seedIfEmpty(): void {
     ).run(ing.id, t1, ing.name, ing.cat, ing.unit, ing.stock, ing.min, ing.cost, ing.sup, now);
   }
 
-  // Produits du menu
+  // Produits
   const t1Products = [
     { id: 'p1-burrata', cat: 'cat1-entrees', name: 'Burrata & Tomates Anciennes', desc: 'Basilic frais, huile d’olive vierge, pignons torréfiés', price: 13.5, cost: 3.6, tax: 10, prep: 6, station: 'froid', allergens: 'Lait, Fruits à coque' },
     { id: 'p1-veloute', cat: 'cat1-entrees', name: 'Velouté de Saison & Croûtons', desc: 'Crème légère aux herbes et huile de truffe', price: 10.5, cost: 2.2, tax: 10, prep: 5, station: 'cuisine', allergens: 'Gluten, Lait' },
     { id: 'p1-tartare-ent', cat: 'cat1-entrees', name: 'Gravlax de Saumon Maison', desc: 'Aneth, baies roses, blinis tièdes', price: 14.5, cost: 4.5, tax: 10, prep: 7, station: 'froid', allergens: 'Poisson, Gluten' },
-    { id: 'p1-entrecote', cat: 'cat1-plats', name: 'Entrecôte Grillée 300g', desc: 'Sauce poivre vert, frites maison ou grenailles', price: 27.0, cost: 8.2, tax: 10, prep: 16, station: 'cuisine', allergens: 'Lait' },
+    {
+      id: 'p1-entrecote',
+      cat: 'cat1-plats',
+      name: 'Entrecôte Grillée 300g',
+      desc: 'Sauce poivre vert, frites maison ou grenailles',
+      price: 27.0,
+      cost: 8.2,
+      tax: 10,
+      prep: 16,
+      station: 'cuisine',
+      allergens: 'Lait',
+      variants: JSON.stringify([
+        { name: '300g Standard', price_delta: 0 },
+        { name: '450g XL', price_delta: 8 },
+      ]),
+      addons: JSON.stringify([
+        { name: 'Sauce Béarnaise', price_delta: 2.5 },
+        { name: 'Double Frites', price_delta: 3.5 },
+      ]),
+    },
     { id: 'p1-saumon', cat: 'cat1-plats', name: 'Pavé de Saumon Rôti', desc: 'Purée maison, beurre blanc citronné, légumes croquants', price: 23.5, cost: 6.4, tax: 10, prep: 14, station: 'cuisine', allergens: 'Poisson, Lait' },
-    { id: 'p1-burger', cat: 'cat1-plats', name: 'Bistrot Smash Burger', desc: 'Bœuf charolais, comté affiné, oignons confits, frites', price: 18.5, cost: 4.9, tax: 10, prep: 12, station: 'cuisine', allergens: 'Gluten, Lait, Œuf' },
+    {
+      id: 'p1-burger',
+      cat: 'cat1-plats',
+      name: 'Bistrot Smash Burger',
+      desc: 'Bœuf charolais, comté affiné, oignons confits, frites',
+      price: 18.5,
+      cost: 4.9,
+      tax: 10,
+      prep: 12,
+      station: 'cuisine',
+      allergens: 'Gluten, Lait, Œuf',
+      variants: JSON.stringify([
+        { name: 'Simple Steak', price_delta: 0 },
+        { name: 'Double Steak', price_delta: 4.5 },
+      ]),
+      addons: JSON.stringify([
+        { name: 'Bacon fumé', price_delta: 2.0 },
+        { name: 'Cheddar affiné', price_delta: 1.5 },
+      ]),
+    },
     { id: 'p1-risotto', cat: 'cat1-plats', name: 'Risotto aux Champignons', desc: 'Parmesan 24 mois, champignons des bois, persillade', price: 19.5, cost: 4.1, tax: 10, prep: 15, station: 'cuisine', allergens: 'Lait' },
     { id: 'p1-fondant', cat: 'cat1-desserts', name: 'Fondant au Chocolat Valrhona', desc: 'Cœur coulant et boule glace vanille Bourbon', price: 9.5, cost: 2.1, tax: 10, prep: 8, station: 'cuisine', allergens: 'Gluten, Lait, Œuf' },
     { id: 'p1-tiramisu', cat: 'cat1-desserts', name: 'Tiramisu Classique', desc: 'Mascarpone onctueux, café arabica, cacao amer', price: 8.5, cost: 1.8, tax: 10, prep: 4, station: 'froid', allergens: 'Gluten, Lait, Œuf' },
@@ -148,12 +197,26 @@ export function seedIfEmpty(): void {
   ];
   for (const p of t1Products) {
     db.prepare(
-      `INSERT INTO products (id, tenant_id, category_id, name, description, price, cost_price, tax_rate, prep_time_min, station, available, allergens, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
-    ).run(p.id, t1, p.cat, p.name, p.desc, p.price, p.cost, p.tax, p.prep, p.station, p.allergens, isoDaysAgo(40));
+      `INSERT INTO products (id, tenant_id, category_id, name, description, price, cost_price, tax_rate, prep_time_min, station, available, allergens, variants_json, addons_json, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    ).run(
+      p.id,
+      t1,
+      p.cat,
+      p.name,
+      p.desc,
+      p.price,
+      p.cost,
+      p.tax,
+      p.prep,
+      p.station,
+      p.allergens,
+      (p as { variants?: string }).variants ?? '[]',
+      (p as { addons?: string }).addons ?? '[]',
+      isoDaysAgo(40)
+    );
   }
 
-  // Liens recette -> ingrédients pour déduction auto des stocks
   const recipeLinks = [
     ['pi-1', t1, 'p1-entrecote', 'ing1-entrecote', 0.3],
     ['pi-2', t1, 'p1-entrecote', 'ing1-pdt', 0.25],
@@ -170,7 +233,6 @@ export function seedIfEmpty(): void {
     ).run(id, tid, pid, iid, qty);
   }
 
-  // Tables
   const t1Tables = [
     { id: 'tab1-1', name: 'Table 1', zone: 'Salle principale', cap: 2, status: 'occupied', orderId: 'ord1-live-1' },
     { id: 'tab1-2', name: 'Table 2', zone: 'Salle principale', cap: 4, status: 'occupied', orderId: 'ord1-live-2' },
@@ -189,7 +251,6 @@ export function seedIfEmpty(): void {
     ).run(tb.id, t1, tb.name, tb.zone, tb.cap, tb.status, tb.orderId);
   }
 
-  // Réservations
   const todayStr = new Date().toISOString().slice(0, 10);
   const t1Res = [
     { id: 'res1-1', tableId: 'tab1-4', name: 'Mme Lefèvre', phone: '06 45 78 12 30', size: 5, at: `${todayStr}T19:30:00`, status: 'confirmed', notes: 'Anniversaire - prévoir bougie' },
@@ -204,10 +265,9 @@ export function seedIfEmpty(): void {
     ).run(r.id, t1, r.tableId, r.name, r.phone, r.size, r.at, r.status, r.notes, now);
   }
 
-  // Bons d'approvisionnement (Fournisseurs)
   db.prepare(
-    `INSERT INTO purchase_orders (id, tenant_id, po_number, supplier_id, supplier_name, status, total_amount, expected_date, received_at, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO purchase_orders (id, tenant_id, po_number, supplier_id, supplier_name, status, total_amount, currency, expected_date, received_at, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'EUR', ?, ?, ?, ?)`
   ).run('po1-1', t1, 'APPRO-2026-014', 'sup1-rungis', 'Primeurs & Terroir Rungis', 'ordered', 178.4, todayStr, null, 'Réassort urgent saumon, burrata et crème', isoDaysAgo(1));
   db.prepare(
     `INSERT INTO purchase_order_items (id, tenant_id, purchase_order_id, ingredient_id, ingredient_name, quantity, unit, unit_cost, line_total)
@@ -223,15 +283,14 @@ export function seedIfEmpty(): void {
   ).run('poi1-3', t1, 'po1-1', 'ing1-creme', 'Crème liquide 35%', 6, 'L', 3.6, 21.6);
 
   db.prepare(
-    `INSERT INTO purchase_orders (id, tenant_id, po_number, supplier_id, supplier_name, status, total_amount, expected_date, received_at, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO purchase_orders (id, tenant_id, po_number, supplier_id, supplier_name, status, total_amount, currency, expected_date, received_at, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'EUR', ?, ?, ?, ?)`
   ).run('po1-2', t1, 'APPRO-2026-013', 'sup1-boucherie', 'Maison Charolais Viandes', 'received', 370.0, isoDaysAgo(3).slice(0, 10), isoDaysAgo(3), 'Livraison conforme', isoDaysAgo(4));
   db.prepare(
     `INSERT INTO purchase_order_items (id, tenant_id, purchase_order_id, ingredient_id, ingredient_name, quantity, unit, unit_cost, line_total)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run('poi1-4', t1, 'po1-2', 'ing1-entrecote', 'Entrecôte Charolaise', 20, 'kg', 18.5, 370.0);
 
-  // Commandes actives en cours de service (pour POS, Tables & KDS Cuisine !)
   const liveOrders = [
     {
       id: 'ord1-live-1',
@@ -245,6 +304,9 @@ export function seedIfEmpty(): void {
       fee: 0,
       status: 'preparing',
       createdAt: isoMinutesAgo(11),
+      lat: null,
+      lng: null,
+      trackingToken: null,
       items: [
         { prodId: 'p1-entrecote', name: 'Entrecôte Grillée 300g', station: 'cuisine', qty: 1, price: 27.0, cost: 8.2, tax: 10, notes: 'Cuisson saignante', kstatus: 'preparing' },
         { prodId: 'p1-saumon', name: 'Pavé de Saumon Rôti', station: 'cuisine', qty: 1, price: 23.5, cost: 6.4, tax: 10, notes: 'Sauce à part', kstatus: 'preparing' },
@@ -263,6 +325,9 @@ export function seedIfEmpty(): void {
       fee: 0,
       status: 'sent_to_kitchen',
       createdAt: isoMinutesAgo(4),
+      lat: null,
+      lng: null,
+      trackingToken: null,
       items: [
         { prodId: 'p1-burrata', name: 'Burrata & Tomates Anciennes', station: 'froid', qty: 2, price: 13.5, cost: 3.6, tax: 10, notes: 'Sans pignons', kstatus: 'pending' },
         { prodId: 'p1-burger', name: 'Bistrot Smash Burger', station: 'cuisine', qty: 2, price: 18.5, cost: 4.9, tax: 10, notes: 'Bien cuit x1', kstatus: 'pending' },
@@ -281,6 +346,9 @@ export function seedIfEmpty(): void {
       fee: 0,
       status: 'ready',
       createdAt: isoMinutesAgo(16),
+      lat: null,
+      lng: null,
+      trackingToken: null,
       items: [
         { prodId: 'p1-fondant', name: 'Fondant au Chocolat Valrhona', station: 'cuisine', qty: 2, price: 9.5, cost: 2.1, tax: 10, notes: '', kstatus: 'ready' },
         { prodId: 'p1-cafe-gourm', name: 'Café Gourmand', station: 'bar', qty: 1, price: 10.0, cost: 2.0, tax: 10, notes: 'Décaféiné', kstatus: 'ready' },
@@ -294,13 +362,16 @@ export function seedIfEmpty(): void {
       tableName: 'Livraison',
       custName: 'Camille Laurent',
       custPhone: '06 72 40 19 88',
-      addr: '15 Rue Notre-Dame-de-Lorette, Paris 9e (Code 45A2)',
+      addr: '15 Rue Notre-Dame-de-Lorette, 75009 Paris',
       fee: 3.5,
-      status: 'sent_to_kitchen',
-      createdAt: isoMinutesAgo(6),
+      status: 'ready',
+      createdAt: isoMinutesAgo(9),
+      lat: 48.8768,
+      lng: 2.3342,
+      trackingToken: 'trk-demo-paris-145',
       items: [
-        { prodId: 'p1-burger', name: 'Bistrot Smash Burger', station: 'cuisine', qty: 2, price: 18.5, cost: 4.9, tax: 10, notes: 'Sachet sauces à part', kstatus: 'pending' },
-        { prodId: 'p1-tiramisu', name: 'Tiramisu Classique', station: 'froid', qty: 2, price: 8.5, cost: 1.8, tax: 10, notes: '', kstatus: 'pending' },
+        { prodId: 'p1-burger', name: 'Bistrot Smash Burger', station: 'cuisine', qty: 2, price: 18.5, cost: 4.9, tax: 10, notes: 'Sachet sauces à part', kstatus: 'ready' },
+        { prodId: 'p1-tiramisu', name: 'Tiramisu Classique', station: 'froid', qty: 2, price: 8.5, cost: 1.8, tax: 10, notes: '', kstatus: 'ready' },
       ],
     },
     {
@@ -315,6 +386,9 @@ export function seedIfEmpty(): void {
       fee: 0,
       status: 'ready',
       createdAt: isoMinutesAgo(14),
+      lat: null,
+      lng: null,
+      trackingToken: null,
       items: [
         { prodId: 'p1-formule', name: 'Formule Déjeuner (Entrée + Plat)', station: 'cuisine', qty: 1, price: 24.0, cost: 6.5, tax: 10, notes: 'Retrait 13h15', kstatus: 'ready' },
         { prodId: 'p1-eau', name: 'Eau Minérale Plate/Pétillante 1L', station: 'bar', qty: 1, price: 5.5, cost: 0.7, tax: 5.5, notes: 'Pétillante', kstatus: 'ready' },
@@ -335,8 +409,8 @@ export function seedIfEmpty(): void {
     }
     const total = Number((subtotal + taxAmt + o.fee).toFixed(2));
     db.prepare(
-      `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, customer_phone, delivery_address, delivery_fee, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, notes, waiter_id, waiter_name, created_at, sent_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', ?, ?, 0, 0, ?, ?, '', 'u1-waiter', 'Lucas Petit', ?, ?)`
+      `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, customer_phone, delivery_address, delivery_lat, delivery_lng, delivery_fee, currency, tracking_token, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, notes, waiter_id, waiter_name, created_at, sent_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'EUR', ?, ?, 'unpaid', ?, ?, 0, 0, ?, ?, '', 'u1-waiter', 'Lucas Petit', ?, ?)`
     ).run(
       o.id,
       t1,
@@ -347,7 +421,10 @@ export function seedIfEmpty(): void {
       o.custName,
       o.custPhone,
       o.addr,
+      o.lat,
+      o.lng,
       o.fee,
+      o.trackingToken,
       o.status,
       Number(subtotal.toFixed(2)),
       Number(taxAmt.toFixed(2)),
@@ -362,25 +439,35 @@ export function seedIfEmpty(): void {
       db.prepare(
         `INSERT INTO order_items (id, tenant_id, order_id, product_id, product_name, station, quantity, unit_price, unit_cost, tax_rate, notes, kitchen_status, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        `${o.id}-it-${idx}`,
-        t1,
-        o.id,
-        it.prodId,
-        it.name,
-        it.station,
-        it.qty,
-        it.price,
-        it.cost,
-        it.tax,
-        it.notes,
-        it.kstatus,
-        o.createdAt
-      );
+      ).run(`${o.id}-it-${idx}`, t1, o.id, it.prodId, it.name, it.station, it.qty, it.price, it.cost, it.tax, it.notes, it.kstatus, o.createdAt);
     }
   }
 
-  // Commandes historiques payées sur 30 jours (pour stats quotidiennes, hebdomadaires, mensuelles & bénéfices)
+  // Livraison en cours de démonstration avec suivi GPS actif (Gozem-like)
+  db.prepare(
+    `INSERT INTO deliveries (id, tenant_id, order_id, driver_id, tracking_token, status, pickup_address, pickup_lat, pickup_lng, dropoff_address, dropoff_lat, dropoff_lng, distance_km, delivery_fee, currency, estimated_minutes, assigned_at, accepted_at, picked_up_at, created_at, updated_at)
+     VALUES ('del1-live-1', ?, 'ord1-live-4', 'drv1-1', 'trk-demo-paris-145', 'in_transit', '24 Rue des Martyrs, 75009 Paris', 48.8789, 2.3396, '15 Rue Notre-Dame-de-Lorette, 75009 Paris', 48.8768, 2.3342, 0.72, 3.5, 'EUR', 6, ?, ?, ?, ?, ?)`
+  ).run(t1, isoMinutesAgo(7), isoMinutesAgo(6), isoMinutesAgo(3), isoMinutesAgo(9), now);
+
+  const delEvents = [
+    ['pending', 'Commande confirmée et transmise'],
+    ['assigned', 'Attribuée à Moussa Diallo'],
+    ['accepted', 'Mission acceptée par Moussa Diallo'],
+    ['picked_up', 'Commande récupérée au restaurant'],
+    ['in_transit', 'Livreur en route vers le client'],
+  ];
+  for (let i = 0; i < delEvents.length; i++) {
+    db.prepare(
+      `INSERT INTO delivery_events (id, tenant_id, delivery_id, status, actor_name, note, created_at)
+       VALUES (?, ?, 'del1-live-1', ?, 'Système', ?, ?)`
+    ).run(`delev1-${i}`, t1, delEvents[i][0], delEvents[i][1], isoMinutesAgo(9 - i));
+  }
+  db.prepare(
+    `INSERT INTO delivery_locations (id, tenant_id, delivery_id, driver_id, lat, lng, accuracy, recorded_at)
+     VALUES ('dloc1-1', ?, 'del1-live-1', 'drv1-1', 48.8778, 2.3371, 12, ?)`
+  ).run(t1, now);
+
+  // Commandes historiques payées sur 30 jours
   const methods = ['card', 'card', 'cash', 'meal_voucher', 'card'];
   const types = ['dine_in', 'dine_in', 'dine_in', 'takeaway', 'delivery'];
   let invCounter = 1;
@@ -414,14 +501,14 @@ export function seedIfEmpty(): void {
       const tip = j % 3 === 0 ? 3.0 : 0;
       const total = Number((sub + tax + fee).toFixed(2));
       db.prepare(
-        `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at, ready_at, paid_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'paid', 'paid', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, currency, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at, ready_at, paid_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'EUR', 'paid', 'paid', ?, ?, 0, ?, ?, ?, 'u1-waiter', 'Lucas Petit', ?, ?, ?, ?)`
       ).run(
         ordId,
         t1,
         num,
         oType,
-        oType === 'dine_in' ? `tab1-${((j % 6) + 1)}` : null,
+        oType === 'dine_in' ? `tab1-${(j % 6) + 1}` : null,
         oType === 'dine_in' ? `Table ${(j % 6) + 1}` : oType === 'takeaway' ? 'À emporter' : 'Livraison',
         oType === 'dine_in' ? 'Client salle' : `Client #${day}${j}`,
         Number(sub.toFixed(2)),
@@ -429,8 +516,6 @@ export function seedIfEmpty(): void {
         tip,
         total,
         Number(cost.toFixed(2)),
-        'u1-waiter',
-        'Lucas Petit',
         createdAt,
         createdAt,
         createdAt,
@@ -442,40 +527,17 @@ export function seedIfEmpty(): void {
         db.prepare(
           `INSERT INTO order_items (id, tenant_id, order_id, product_id, product_name, station, quantity, unit_price, unit_cost, tax_rate, notes, kitchen_status, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 'served', ?)`
-        ).run(
-          `${ordId}-it-${k}`,
-          t1,
-          ordId,
-          it.prod.id,
-          it.prod.name,
-          it.prod.station,
-          it.qty,
-          it.prod.price,
-          it.prod.cost,
-          it.prod.tax,
-          createdAt
-        );
+        ).run(`${ordId}-it-${k}`, t1, ordId, it.prod.id, it.prod.name, it.prod.station, it.qty, it.prod.price, it.prod.cost, it.prod.tax, createdAt);
       }
 
       const method = methods[(day + j) % methods.length];
       db.prepare(
-        `INSERT INTO payments (id, tenant_id, order_id, invoice_number, method, amount, tip_amount, cash_received, change_given, cashier_id, cashier_name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'u1-cashier', 'Sarah Benali', ?)`
-      ).run(
-        `pay1-${day}-${j}`,
-        t1,
-        ordId,
-        `FAC-2026-${String(invCounter++).padStart(4, '0')}`,
-        method,
-        total,
-        tip,
-        method === 'cash' ? total : 0,
-        createdAt
-      );
+        `INSERT INTO payments (id, tenant_id, order_id, invoice_number, method, amount, currency, tip_amount, cash_received, change_given, cashier_id, cashier_name, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'EUR', ?, ?, 0, 'u1-cashier', 'Sarah Benali', ?)`
+      ).run(`pay1-${day}-${j}`, t1, ordId, `FAC-2026-${String(invCounter++).padStart(4, '0')}`, method, total, tip, method === 'cash' ? total : 0, createdAt);
     }
   }
 
-  // Mouvements de stock initiaux
   db.prepare(
     `INSERT INTO stock_movements (id, tenant_id, ingredient_id, ingredient_name, type, quantity, reason, user_name, created_at)
      VALUES (?, ?, ?, ?, 'in', 20, 'Réception APPRO-2026-013', 'Thomas Laurent', ?)`
@@ -486,32 +548,17 @@ export function seedIfEmpty(): void {
   ).run('sm1-2', t1, 'ing1-saumon', 'Pavé de Saumon Frais', isoDaysAgo(1));
 
   // =========================================================
-  // TENANT 2 : Burger Flash (Fast-Food - Lyon, Forfait Starter)
+  // TENANT 2 : Burger Flash Lyon (Starter - EUR)
   // =========================================================
   const t2 = 'tenant-burger';
   db.prepare(
-    `INSERT INTO tenants (id, name, slug, type, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    t2,
-    'Burger Flash Lyon',
-    'burger-flash',
-    'fast_food',
-    '112 Cours Lafayette, 69003 Lyon',
-    '04 78 62 11 22',
-    'hello@burgerflash.fr',
-    'EUR',
-    10.0,
-    'starter',
-    'active',
-    cycleStart.toISOString(),
-    cycleEnd.toISOString(),
-    isoDaysAgo(45)
-  );
+    `INSERT INTO tenants (id, name, slug, type, country, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, latitude, longitude, created_at)
+     VALUES (?, ?, ?, ?, 'FR', ?, ?, ?, 'EUR', 10.0, 'starter', 'active', ?, ?, 45.7604, 4.8555, ?)`
+  ).run(t2, 'Burger Flash Lyon', 'burger-flash', 'fast_food', '112 Cours Lafayette, 69003 Lyon', '04 78 62 11 22', 'hello@burgerflash.fr', cycleStart.toISOString(), cycleEnd.toISOString(), isoDaysAgo(45));
 
   db.prepare(
-    `INSERT INTO subscription_invoices (id, tenant_id, plan_id, amount, status, period_start, period_end, invoice_number, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO subscription_invoices (id, tenant_id, plan_id, amount, currency, status, provider, period_start, period_end, invoice_number, created_at)
+     VALUES (?, ?, ?, ?, 'EUR', ?, 'manual', ?, ?, ?, ?)`
   ).run('subinv-2', t2, 'starter', 39, 'paid', isoDaysAgo(15), now, 'SAAS-2026-1098', isoDaysAgo(15));
 
   const t2Users = [
@@ -521,9 +568,9 @@ export function seedIfEmpty(): void {
   ];
   for (const u of t2Users) {
     db.prepare(
-      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, role, phone, hourly_rate, active, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-    ).run(u.id, t2, u.name, u.email, defaultPassHash, u.pin, u.role, u.phone, u.rate, isoDaysAgo(40));
+      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, pin_hash, role, phone, hourly_rate, active, created_at)
+       VALUES (?, ?, ?, ?, ?, '****', ?, ?, ?, ?, 1, ?)`
+    ).run(u.id, t2, u.name, u.email, defaultPassHash, hashPin(u.pin), u.role, u.phone, u.rate, isoDaysAgo(40));
   }
 
   const t2Cats = [
@@ -532,9 +579,7 @@ export function seedIfEmpty(): void {
     { id: 'cat2-drinks', name: 'Boissons', color: '#0284c7', icon: 'cup', sort: 3 },
   ];
   for (const c of t2Cats) {
-    db.prepare(
-      `INSERT INTO categories (id, tenant_id, name, color, icon, sort_order, active) VALUES (?, ?, ?, ?, ?, ?, 1)`
-    ).run(c.id, t2, c.name, c.color, c.icon, c.sort);
+    db.prepare(`INSERT INTO categories (id, tenant_id, name, color, icon, sort_order, active) VALUES (?, ?, ?, ?, ?, ?, 1)`).run(c.id, t2, c.name, c.color, c.icon, c.sort);
   }
 
   const t2Prods = [
@@ -556,14 +601,12 @@ export function seedIfEmpty(): void {
     { id: 'tab2-3', name: 'Table B2', zone: 'Salle', cap: 4, status: 'free', orderId: null },
   ];
   for (const tb of t2Tables) {
-    db.prepare(
-      `INSERT INTO tables (id, tenant_id, name, zone, capacity, status, current_order_id) VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).run(tb.id, t2, tb.name, tb.zone, tb.cap, tb.status, tb.orderId);
+    db.prepare(`INSERT INTO tables (id, tenant_id, name, zone, capacity, status, current_order_id) VALUES (?, ?, ?, ?, ?, ?, ?)`).run(tb.id, t2, tb.name, tb.zone, tb.cap, tb.status, tb.orderId);
   }
 
   db.prepare(
-    `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at)
-     VALUES ('ord2-live-1', ?, 'BF-0021', 'dine_in', 'tab2-1', 'Borne C1', 'Client Comptoir', 'sent_to_kitchen', 'unpaid', 15.82, 1.58, 0, 0, 17.4, 4.2, 'u2-cashier', 'Inès Mercier', ?, ?)`
+    `INSERT INTO orders (id, tenant_id, order_number, type, table_id, table_name, customer_name, currency, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at)
+     VALUES ('ord2-live-1', ?, 'BF-0021', 'dine_in', 'tab2-1', 'Borne C1', 'Client Comptoir', 'EUR', 'sent_to_kitchen', 'unpaid', 15.82, 1.58, 0, 0, 17.4, 4.2, 'u2-cashier', 'Inès Mercier', ?, ?)`
   ).run(t2, isoMinutesAgo(3), isoMinutesAgo(3));
   db.prepare(
     `INSERT INTO order_items (id, tenant_id, order_id, product_id, product_name, station, quantity, unit_price, unit_cost, tax_rate, notes, kitchen_status, created_at)
@@ -574,15 +617,75 @@ export function seedIfEmpty(): void {
      VALUES ('ord2-it-2', ?, 'ord2-live-1', 'p2-frites', 'Frites Cheddar & Bacon', 'cuisine', 1, 5.5, 1.1, 10, '', 'pending', ?)`
   ).run(t2, isoMinutesAgo(3));
 
-  // Un paiement historique pour Burger Flash
   db.prepare(
-    `INSERT INTO orders (id, tenant_id, order_number, type, table_name, customer_name, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at, ready_at, paid_at)
-     VALUES ('ord2-hist-1', ?, 'BF-0020', 'takeaway', 'À emporter', 'Léa', 'paid', 'paid', 12.82, 1.28, 0, 0, 14.1, 3.4, 'u2-cashier', 'Inès Mercier', ?, ?, ?, ?)`
+    `INSERT INTO orders (id, tenant_id, order_number, type, table_name, customer_name, currency, status, payment_status, subtotal, tax_amount, discount_amount, tip_amount, total_amount, total_cost, waiter_id, waiter_name, created_at, sent_at, ready_at, paid_at)
+     VALUES ('ord2-hist-1', ?, 'BF-0020', 'takeaway', 'À emporter', 'Léa', 'EUR', 'paid', 'paid', 12.82, 1.28, 0, 0, 14.1, 3.4, 'u2-cashier', 'Inès Mercier', ?, ?, ?, ?)`
   ).run(t2, isoDaysAgo(0, 11, 45), isoDaysAgo(0, 11, 45), isoDaysAgo(0, 11, 50), isoDaysAgo(0, 11, 52));
   db.prepare(
-    `INSERT INTO payments (id, tenant_id, order_id, invoice_number, method, amount, tip_amount, cash_received, change_given, cashier_id, cashier_name, created_at)
-     VALUES ('pay2-1', ?, 'ord2-hist-1', 'FAC-BF-0001', 'card', 14.1, 0, 0, 0, 'u2-cashier', 'Inès Mercier', ?)`
+    `INSERT INTO payments (id, tenant_id, order_id, invoice_number, method, amount, currency, tip_amount, cash_received, change_given, cashier_id, cashier_name, created_at)
+     VALUES ('pay2-1', ?, 'ord2-hist-1', 'FAC-BF-0001', 'card', 14.1, 'EUR', 0, 0, 0, 'u2-cashier', 'Inès Mercier', ?)`
   ).run(t2, isoDaysAgo(0, 11, 52));
 
-  console.log(`[Seed] Base initialisée avec 2 tenants (${crypto.randomUUID().slice(0, 6)})`);
+  // =========================================================
+  // TENANT 3 : Chez Amina Abidjan (Pro - XOF Franc CFA)
+  // =========================================================
+  const t3 = 'tenant-abidjan';
+  db.prepare(
+    `INSERT INTO tenants (id, name, slug, type, country, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, latitude, longitude, created_at)
+     VALUES (?, ?, ?, ?, 'CI', ?, ?, ?, 'XOF', 18.0, 'pro', 'active', ?, ?, 5.3484, -4.0067, ?)`
+  ).run(t3, 'Chez Amina Grill', 'chez-amina', 'restaurant', 'Boulevard Lagunaire, Cocody, Abidjan', '+225 07 08 09 10 11', 'contact@chezamina.ci', cycleStart.toISOString(), cycleEnd.toISOString(), isoDaysAgo(30));
+
+  db.prepare(
+    `INSERT INTO subscription_invoices (id, tenant_id, plan_id, amount, currency, status, provider, period_start, period_end, invoice_number, created_at)
+     VALUES (?, ?, 'pro', 89, 'EUR', 'paid', 'mobile_money', ?, ?, 'SAAS-2026-1120', ?)`
+  ).run('subinv-3', t3, isoDaysAgo(20), now, isoDaysAgo(20));
+
+  const t3Users = [
+    { id: 'u3-owner', name: 'Amina Koné', email: 'amina@chezamina.ci', pin: '1111', role: 'OWNER', phone: '+225 07 08 09 10 11', rate: 3000 },
+    { id: 'u3-cashier', name: 'Koffi Yao', email: 'koffi@chezamina.ci', pin: '3333', role: 'CASHIER', phone: '+225 05 11 22 33 44', rate: 1500 },
+    { id: 'u3-driver1', name: 'Ibrahim Touré', email: 'ibrahim@chezamina.ci', pin: '6666', role: 'DELIVERY_DRIVER', phone: '+225 01 44 55 66 77', rate: 1400 },
+  ];
+  for (const u of t3Users) {
+    db.prepare(
+      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, pin_hash, role, phone, hourly_rate, active, created_at)
+       VALUES (?, ?, ?, ?, ?, '****', ?, ?, ?, ?, 1, ?)`
+    ).run(u.id, t3, u.name, u.email, defaultPassHash, hashPin(u.pin), u.role, u.phone, u.rate, isoDaysAgo(25));
+  }
+  db.prepare(
+    `INSERT INTO delivery_drivers (id, tenant_id, user_id, name, phone, email, vehicle_type, plate_number, available, active, current_lat, current_lng, last_location_at, created_at)
+     VALUES ('drv3-1', ?, 'u3-driver1', 'Ibrahim Touré', '+225 01 44 55 66 77', 'ibrahim@chezamina.ci', 'moto', 'CI-8812-AB', 1, 1, 5.3512, -4.0011, ?, ?)`
+  ).run(t3, now, isoDaysAgo(20));
+
+  db.prepare(`INSERT INTO categories (id, tenant_id, name, color, icon, sort_order, active) VALUES ('cat3-grill', ?, 'Grillades & Braises', '#ea580c', 'flame', 1, 1)`).run(t3);
+  db.prepare(`INSERT INTO categories (id, tenant_id, name, color, icon, sort_order, active) VALUES ('cat3-boissons', ?, 'Jus & Boissons', '#0284c7', 'cup', 2, 1)`).run(t3);
+  db.prepare(
+    `INSERT INTO products (id, tenant_id, category_id, name, description, price, cost_price, tax_rate, prep_time_min, station, available, allergens, created_at)
+     VALUES ('p3-poulet', ?, 'cat3-grill', 'Poulet Braisé & Attiéké', 'Alloco, oignons pimentés maison', 6500, 2400, 18, 15, 'cuisine', 1, '', ?)`
+  ).run(t3, isoDaysAgo(20));
+  db.prepare(
+    `INSERT INTO products (id, tenant_id, category_id, name, description, price, cost_price, tax_rate, prep_time_min, station, available, allergens, created_at)
+     VALUES ('p3-bissap', ?, 'cat3-boissons', 'Jus de Bissap Frais 50cl', 'Menthe fraîche et gingembre', 1500, 350, 18, 2, 'bar', 1, '', ?)`
+  ).run(t3, isoDaysAgo(20));
+  db.prepare(`INSERT INTO tables (id, tenant_id, name, zone, capacity, status) VALUES ('tab3-1', ?, 'Paillote 1', 'Terrasse', 4, 'free')`).run(t3);
+
+  console.log(`[Seed] Base initialisée avec 3 tenants (${crypto.randomUUID().slice(0, 6)})`);
+}
+
+function ensurePlatformAdmin(): void {
+  const platformId = 'platform';
+  const existsTenant = db.prepare('SELECT id FROM tenants WHERE id = ?').get(platformId);
+  const now = new Date().toISOString();
+  if (!existsTenant) {
+    db.prepare(
+      `INSERT INTO tenants (id, name, slug, type, country, address, phone, email, currency, tax_rate, plan_id, subscription_status, billing_cycle_start, billing_cycle_end, created_at)
+       VALUES ('platform', 'RestoFlow Platform HQ', 'platform-hq', 'platform', 'FR', '', '', 'admin@restoflow.io', 'EUR', 0, 'enterprise', 'active', ?, ?, ?)`
+    ).run(now, now, now);
+  }
+  const existsAdmin = db.prepare(`SELECT id FROM users WHERE tenant_id = 'platform' AND is_super_admin = 1`).get();
+  if (!existsAdmin) {
+    db.prepare(
+      `INSERT INTO users (id, tenant_id, name, email, password_hash, pin_code, pin_hash, role, phone, hourly_rate, active, is_super_admin, created_at)
+       VALUES ('u-superadmin', 'platform', 'Super Admin RestoFlow', 'superadmin@restoflow.io', ?, '****', ?, 'SUPER_ADMIN', '', 0, 1, 1, ?)`
+    ).run(hashPassword('superadmin1234'), hashPin('9999'), now);
+  }
 }

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   Banknote,
+  Calculator,
   CreditCard,
   FileText,
   Printer,
   Receipt,
+  RotateCcw,
   Ticket,
   Truck,
   Utensils,
@@ -20,6 +22,23 @@ import {
   PAYMENT_METHOD_LABELS,
 } from '../utils/format';
 
+interface CashClosure {
+  id: string;
+  closed_by_name: string;
+  currency: string;
+  orders_count: number;
+  total_sales: number;
+  total_cash: number;
+  total_card: number;
+  total_other: number;
+  total_tips: number;
+  total_refunds: number;
+  counted_cash: number;
+  variance: number;
+  notes: string;
+  created_at: string;
+}
+
 interface OrdersPaymentsViewProps {
   tenant: Tenant;
   canPay: boolean;
@@ -33,18 +52,30 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
   initialPayOrder,
   onClearInitialPayOrder,
 }) => {
-  const [subTab, setSubTab] = useState<'active' | 'invoices'>('active');
+  const [subTab, setSubTab] = useState<'active' | 'invoices' | 'closures'>('active');
   const [typeFilter, setTypeFilter] = useState<string>('all');
   const [orders, setOrders] = useState<Order[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
+  const [closures, setClosures] = useState<CashClosure[]>([]);
 
-  // Modal d'encaissement
+  // Modal d'encaissement (avec paiement mixte multi-lignes)
   const [payingOrder, setPayingOrder] = useState<Order | null>(initialPayOrder || null);
   const [payMethod, setPayMethod] = useState<'card' | 'cash' | 'meal_voucher' | 'transfer' | 'mixed'>('card');
   const [tip, setTip] = useState(0);
   const [discount, setDiscount] = useState(0);
   const [cashReceived, setCashReceived] = useState(0);
+  const [splits, setSplits] = useState<Array<{ method: 'card' | 'cash' | 'meal_voucher' | 'transfer'; amount: number }>>([]);
+  const [payError, setPayError] = useState<string | null>(null);
   const [payLoading, setPayLoading] = useState(false);
+
+  // Modal remboursement
+  const [refundOrder, setRefundOrder] = useState<Order | null>(null);
+  const [refundAmt, setRefundAmt] = useState(0);
+  const [refundReason, setRefundReason] = useState('');
+
+  // Clôture de caisse Z
+  const [countedCash, setCountedCash] = useState(0);
+  const [closureNotes, setClosureNotes] = useState('');
 
   // Modal facture imprimable
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
@@ -55,8 +86,12 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
     );
     setOrders(ordRes.orders);
     if (canPay) {
-      const payRes = await api<{ payments: Payment[] }>('/payments');
+      const [payRes, closRes] = await Promise.all([
+        api<{ payments: Payment[] }>('/payments'),
+        api<{ closures: CashClosure[] }>('/cash-closures'),
+      ]);
       setPayments(payRes.payments);
+      setClosures(closRes.closures);
     }
   };
 
@@ -66,8 +101,7 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
 
   useEffect(() => {
     if (initialPayOrder) {
-      setPayingOrder(initialPayOrder);
-      setCashReceived(initialPayOrder.total_amount);
+      openPayModal(initialPayOrder);
       onClearInitialPayOrder();
     }
   }, [initialPayOrder, onClearInitialPayOrder]);
@@ -78,11 +112,17 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
     setTip(0);
     setDiscount(0);
     setCashReceived(order.total_amount);
+    setSplits([
+      { method: 'card', amount: Math.round((order.total_amount / 2) * 100) / 100 },
+      { method: 'cash', amount: Math.round((order.total_amount - Math.round((order.total_amount / 2) * 100) / 100) * 100) / 100 },
+    ]);
+    setPayError(null);
   };
 
   const confirmPayment = async () => {
     if (!payingOrder) return;
     setPayLoading(true);
+    setPayError(null);
     try {
       const paid = await api<Order>(`/orders/${payingOrder.id}/pay`, {
         method: 'POST',
@@ -91,14 +131,39 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
           tip_amount: tip,
           discount_amount: discount,
           cash_received: cashReceived,
+          splits: payMethod === 'mixed' ? splits : undefined,
         }),
       });
       setPayingOrder(null);
       setReceiptOrder(paid);
       await loadData();
+    } catch (err) {
+      setPayError((err as Error).message);
     } finally {
       setPayLoading(false);
     }
+  };
+
+  const confirmRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundOrder) return;
+    await api(`/orders/${refundOrder.id}/refund`, {
+      method: 'POST',
+      body: JSON.stringify({ amount: refundAmt, reason: refundReason }),
+    });
+    setRefundOrder(null);
+    setRefundReason('');
+    await loadData();
+  };
+
+  const createClosure = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await api('/cash-closures', {
+      method: 'POST',
+      body: JSON.stringify({ counted_cash: countedCash, notes: closureNotes }),
+    });
+    setClosureNotes('');
+    await loadData();
   };
 
   const cancelOrder = async (orderId: string) => {
@@ -109,6 +174,7 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
     await loadData();
   };
 
+  const payCur = payingOrder?.currency || tenant.currency;
   const amountDue = payingOrder ? Math.max(0, payingOrder.total_amount - discount + tip) : 0;
   const changeDue = payMethod === 'cash' ? Math.max(0, cashReceived - amountDue) : 0;
 
@@ -118,32 +184,44 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
         <div>
           <h2 className="text-2xl font-extrabold text-slate-900">Commandes, Caisse & Factures</h2>
           <p className="text-sm text-slate-500">
-            Suivi Sur place, À emporter & Livraison — Encaissement et édition des factures
+            Suivi Sur place, À emporter & Livraison — Paiements mixtes, avoirs et clôture de caisse Z
           </p>
         </div>
 
-        <div className="inline-flex bg-slate-200/80 p-1 rounded-xl self-start">
+        <div className="inline-flex bg-slate-200/80 p-1 rounded-xl self-start flex-wrap">
           <button
             type="button"
             onClick={() => setSubTab('active')}
-            className={`px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 ${
+            className={`px-3.5 py-2 rounded-lg text-sm font-bold flex items-center gap-2 ${
               subTab === 'active' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
             }`}
           >
             <Utensils className="w-4 h-4" />
-            Commandes en cours ({orders.length})
+            En cours ({orders.length})
           </button>
           {canPay && (
-            <button
-              type="button"
-              onClick={() => setSubTab('invoices')}
-              className={`px-4 py-2 rounded-lg text-sm font-bold flex items-center gap-2 ${
-                subTab === 'invoices' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-              }`}
-            >
-              <Receipt className="w-4 h-4" />
-              Factures & Paiements
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => setSubTab('invoices')}
+                className={`px-3.5 py-2 rounded-lg text-sm font-bold flex items-center gap-2 ${
+                  subTab === 'invoices' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                <Receipt className="w-4 h-4" />
+                Factures
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('closures')}
+                className={`px-3.5 py-2 rounded-lg text-sm font-bold flex items-center gap-2 ${
+                  subTab === 'closures' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                <Calculator className="w-4 h-4" />
+                Clôture Z
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -180,6 +258,7 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
               {orders.map((o) => {
                 const sm = ORDER_STATUS_META[o.status] || ORDER_STATUS_META.sent_to_kitchen;
+                const ordCur = o.currency || tenant.currency;
                 return (
                   <div
                     key={o.id}
@@ -221,7 +300,7 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
                               <strong>{it.quantity}×</strong> {it.product_name}
                             </span>
                             <span className="font-semibold">
-                              {formatMoney(it.unit_price * it.quantity, tenant.currency)}
+                              {formatMoney(it.unit_price * it.quantity, ordCur)}
                             </span>
                           </li>
                         ))}
@@ -232,7 +311,7 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
                       <div className="flex items-center justify-between">
                         <span className="text-xs text-slate-500 font-semibold">Total TTC</span>
                         <span className="text-lg font-extrabold text-slate-900">
-                          {formatMoney(o.total_amount, tenant.currency)}
+                          {formatMoney(o.total_amount, ordCur)}
                         </span>
                       </div>
 
@@ -271,47 +350,148 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
         </div>
       )}
 
-      {/* ONGLET FACTURES & PAIEMENTS */}
       {subTab === 'invoices' && (
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
                 <tr>
-                  <th className="py-3 px-4">N° Facture</th>
+                  <th className="py-3 px-4">N° Facture / Avoir</th>
                   <th className="py-3 px-4">Date</th>
                   <th className="py-3 px-4">Commande</th>
                   <th className="py-3 px-4">Mode</th>
                   <th className="py-3 px-4 text-right">Montant TTC</th>
                   <th className="py-3 px-4 text-right">Pourboire</th>
                   <th className="py-3 px-4">Caissier</th>
+                  <th className="py-3 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {payments.map((p) => (
-                  <tr key={p.id} className="hover:bg-slate-50">
-                    <td className="py-3 px-4 font-bold text-slate-900">{p.invoice_number}</td>
-                    <td className="py-3 px-4 text-slate-600 text-xs">{formatDateTime(p.created_at)}</td>
-                    <td className="py-3 px-4">
-                      <span className="font-semibold">{p.order_number}</span>
-                      <span className="text-xs text-slate-500 ml-1.5">({p.table_name})</span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-800">
-                        {PAYMENT_METHOD_LABELS[p.method] || p.method}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right font-extrabold text-slate-900">
-                      {formatMoney(p.amount, tenant.currency)}
-                    </td>
-                    <td className="py-3 px-4 text-right text-emerald-700 font-semibold">
-                      {p.tip_amount > 0 ? formatMoney(p.tip_amount, tenant.currency) : '—'}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">{p.cashier_name}</td>
-                  </tr>
-                ))}
+                {payments.map((p) => {
+                  const pCur = p.currency || tenant.currency;
+                  const isRefund = p.status === 'refunded' || p.amount < 0;
+                  return (
+                    <tr key={p.id} className={`hover:bg-slate-50 ${isRefund ? 'bg-rose-50/40' : ''}`}>
+                      <td className="py-3 px-4 font-bold text-slate-900">{p.invoice_number}</td>
+                      <td className="py-3 px-4 text-slate-600 text-xs">{formatDateTime(p.created_at)}</td>
+                      <td className="py-3 px-4">
+                        <span className="font-semibold">{p.order_number}</span>
+                        <span className="text-xs text-slate-500 ml-1.5">({p.table_name})</span>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-800">
+                          {PAYMENT_METHOD_LABELS[p.method] || p.method}
+                        </span>
+                      </td>
+                      <td
+                        className={`py-3 px-4 text-right font-extrabold ${
+                          isRefund ? 'text-rose-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {formatMoney(p.amount, pCur)}
+                      </td>
+                      <td className="py-3 px-4 text-right text-emerald-700 font-semibold">
+                        {p.tip_amount > 0 ? formatMoney(p.tip_amount, pCur) : '—'}
+                      </td>
+                      <td className="py-3 px-4 text-xs text-slate-600">{p.cashier_name}</td>
+                      <td className="py-3 px-4 text-right">
+                        {!isRefund && p.amount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRefundOrder({
+                                id: p.order_id,
+                                order_number: p.order_number || '',
+                                total_amount: p.amount,
+                                currency: pCur,
+                              } as Order);
+                              setRefundAmt(p.amount);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 text-xs font-bold hover:bg-rose-100 inline-flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" /> Rembourser
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {subTab === 'closures' && (
+        <div className="space-y-4">
+          <form
+            onSubmit={createClosure}
+            className="bg-white p-5 rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-4 items-end"
+          >
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                Espèces comptées en caisse ({tenant.currency})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                required
+                value={countedCash}
+                onChange={(e) => setCountedCash(Number(e.target.value))}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">Notes de clôture</label>
+              <input
+                type="text"
+                value={closureNotes}
+                onChange={(e) => setClosureNotes(e.target.value)}
+                placeholder="Ex: Fin de service soir, RAS"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+            <button type="submit" className="py-2.5 px-5 rounded-xl bg-slate-900 text-white text-sm font-bold">
+              Générer Clôture Z du jour
+            </button>
+          </form>
+
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+                  <tr>
+                    <th className="py-3 px-4">Date</th>
+                    <th className="py-3 px-4">Caissier</th>
+                    <th className="py-3 px-4 text-right">Cmds</th>
+                    <th className="py-3 px-4 text-right">Total ventes</th>
+                    <th className="py-3 px-4 text-right">Espèces théo.</th>
+                    <th className="py-3 px-4 text-right">Compté</th>
+                    <th className="py-3 px-4 text-right">Écart</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {closures.map((c) => (
+                    <tr key={c.id}>
+                      <td className="py-3 px-4 text-xs font-semibold">{formatDateTime(c.created_at)}</td>
+                      <td className="py-3 px-4">{c.closed_by_name}</td>
+                      <td className="py-3 px-4 text-right">{c.orders_count}</td>
+                      <td className="py-3 px-4 text-right font-bold">{formatMoney(c.total_sales, c.currency)}</td>
+                      <td className="py-3 px-4 text-right">{formatMoney(c.total_cash, c.currency)}</td>
+                      <td className="py-3 px-4 text-right">{formatMoney(c.counted_cash, c.currency)}</td>
+                      <td
+                        className={`py-3 px-4 text-right font-bold ${
+                          c.variance === 0 ? 'text-emerald-700' : 'text-rose-700'
+                        }`}
+                      >
+                        {formatMoney(c.variance, c.currency)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -319,14 +499,14 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
       {/* MODAL ENCAISSEMENT TACTILE */}
       {payingOrder && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-xl font-extrabold text-slate-900">
                   Encaissement • {payingOrder.order_number}
                 </h3>
                 <p className="text-xs text-slate-500">
-                  {payingOrder.table_name} • Sous-total {formatMoney(payingOrder.total_amount, tenant.currency)}
+                  {payingOrder.table_name} • Sous-total {formatMoney(payingOrder.total_amount, payCur)}
                 </p>
               </div>
               <button
@@ -337,6 +517,12 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {payError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold">
+                {payError}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {[
@@ -368,22 +554,22 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Remise (€)</label>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Remise ({payCur})</label>
                 <input
                   type="number"
                   min={0}
-                  step={0.5}
+                  step="any"
                   value={discount}
                   onChange={(e) => setDiscount(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-slate-600 mb-1">Pourboire (€)</label>
+                <label className="block text-xs font-bold text-slate-600 mb-1">Pourboire ({payCur})</label>
                 <input
                   type="number"
                   min={0}
-                  step={0.5}
+                  step="any"
                   value={tip}
                   onChange={(e) => setTip(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-semibold"
@@ -391,41 +577,74 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
               </div>
             </div>
 
+            {payMethod === 'mixed' && (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+                  <span>Ventilation multi-règlements</span>
+                  <button
+                    type="button"
+                    onClick={() => setSplits((s) => [...s, { method: 'card', amount: 0 }])}
+                    className="text-orange-600"
+                  >
+                    + Ajouter ligne
+                  </button>
+                </div>
+                {splits.map((sp, i) => (
+                  <div key={i} className="flex gap-2">
+                    <select
+                      value={sp.method}
+                      onChange={(e) =>
+                        setSplits((prev) =>
+                          prev.map((x, idx) =>
+                            idx === i ? { ...x, method: e.target.value as typeof sp.method } : x
+                          )
+                        )
+                      }
+                      className="flex-1 px-2.5 py-2 rounded-xl border border-slate-300 text-xs bg-white"
+                    >
+                      <option value="card">Carte bancaire</option>
+                      <option value="cash">Espèces</option>
+                      <option value="meal_voucher">Titres-resto</option>
+                      <option value="transfer">Mobile / Virement</option>
+                    </select>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={sp.amount}
+                      onChange={(e) =>
+                        setSplits((prev) =>
+                          prev.map((x, idx) => (idx === i ? { ...x, amount: Number(e.target.value) } : x))
+                        )
+                      }
+                      className="w-28 px-2.5 py-2 rounded-xl border border-slate-300 text-xs font-bold"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
             {payMethod === 'cash' && (
               <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-700">Espèces reçues</label>
-                  <div className="flex gap-1.5">
-                    {[10, 20, 50, 100].map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        onClick={() => setCashReceived(v)}
-                        className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold hover:bg-slate-100"
-                      >
-                        {v} €
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <label className="text-xs font-bold text-slate-700">Espèces reçues ({payCur})</label>
                 <input
                   type="number"
                   min={0}
-                  step={0.5}
+                  step="any"
                   value={cashReceived}
                   onChange={(e) => setCashReceived(Number(e.target.value))}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base font-extrabold"
                 />
                 <div className="flex justify-between text-sm font-bold text-emerald-700">
                   <span>Monnaie à rendre :</span>
-                  <span>{formatMoney(changeDue, tenant.currency)}</span>
+                  <span>{formatMoney(changeDue, payCur)}</span>
                 </div>
               </div>
             )}
 
             <div className="p-4 rounded-2xl bg-slate-900 text-white flex items-center justify-between">
               <span className="text-sm font-semibold text-slate-300">Total à encaisser</span>
-              <span className="text-2xl font-extrabold">{formatMoney(amountDue, tenant.currency)}</span>
+              <span className="text-2xl font-extrabold">{formatMoney(amountDue, payCur)}</span>
             </div>
 
             <button
@@ -437,6 +656,57 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
               {payLoading ? 'Validation...' : 'Valider le paiement & Générer la facture'}
             </button>
           </div>
+        </div>
+      )}
+
+      {/* MODAL REMBOURSEMENT */}
+      {refundOrder && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
+          <form onSubmit={confirmRefund} className="bg-white rounded-3xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <h3 className="font-extrabold text-lg text-slate-900">Remboursement • {refundOrder.order_number}</h3>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                Montant à rembourser ({refundOrder.currency || tenant.currency})
+              </label>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                max={refundOrder.total_amount}
+                required
+                value={refundAmt}
+                onChange={(e) => setRefundAmt(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-bold"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">Motif obligatoire *</label>
+              <input
+                type="text"
+                required
+                minLength={3}
+                value={refundReason}
+                onChange={(e) => setRefundReason(e.target.value)}
+                placeholder="Ex: Erreur commande, geste commercial..."
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setRefundOrder(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm"
+              >
+                Annuler
+              </button>
+              <button
+                type="submit"
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 text-white font-bold text-sm"
+              >
+                Confirmer l’avoir
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -479,7 +749,9 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
                     <span>
                       {it.quantity}× {it.product_name}
                     </span>
-                    <span>{formatMoney(it.quantity * it.unit_price, tenant.currency)}</span>
+                    <span>
+                      {formatMoney(it.quantity * it.unit_price, receiptOrder.currency || tenant.currency)}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -487,21 +759,26 @@ export const OrdersPaymentsView: React.FC<OrdersPaymentsViewProps> = ({
               <div className="space-y-1 text-slate-700">
                 <div className="flex justify-between">
                   <span>Total HT</span>
-                  <span>{formatMoney(receiptOrder.subtotal, tenant.currency)}</span>
+                  <span>{formatMoney(receiptOrder.subtotal, receiptOrder.currency || tenant.currency)}</span>
                 </div>
                 <div className="flex justify-between">
                   <span>TVA</span>
-                  <span>{formatMoney(receiptOrder.tax_amount, tenant.currency)}</span>
+                  <span>{formatMoney(receiptOrder.tax_amount, receiptOrder.currency || tenant.currency)}</span>
                 </div>
                 {receiptOrder.tip_amount > 0 && (
                   <div className="flex justify-between">
                     <span>Pourboire</span>
-                    <span>{formatMoney(receiptOrder.tip_amount, tenant.currency)}</span>
+                    <span>{formatMoney(receiptOrder.tip_amount, receiptOrder.currency || tenant.currency)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-sm font-extrabold text-slate-900 pt-1">
                   <span>TOTAL PAYÉ TTC</span>
-                  <span>{formatMoney(receiptOrder.total_amount + receiptOrder.tip_amount, tenant.currency)}</span>
+                  <span>
+                    {formatMoney(
+                      receiptOrder.total_amount + receiptOrder.tip_amount,
+                      receiptOrder.currency || tenant.currency
+                    )}
+                  </span>
                 </div>
               </div>
               <div className="text-center text-[11px] text-slate-500 pt-2">

@@ -1,4 +1,11 @@
-export type Role = 'OWNER' | 'ADMIN' | 'CASHIER' | 'WAITER' | 'KITCHEN';
+export type Role =
+  | 'OWNER'
+  | 'ADMIN'
+  | 'CASHIER'
+  | 'WAITER'
+  | 'KITCHEN'
+  | 'DELIVERY_DRIVER'
+  | 'SUPER_ADMIN';
 
 export type PlanId = 'starter' | 'pro' | 'enterprise';
 
@@ -22,14 +29,7 @@ export const PLANS: Record<PlanId, SubscriptionPlan> = {
     priceMonthly: 39,
     maxUsers: 5,
     maxTables: 15,
-    features: [
-      'pos',
-      'menu',
-      'tables',
-      'kds',
-      'payments',
-      'stats_daily',
-    ],
+    features: ['pos', 'menu', 'tables', 'kds', 'payments', 'stats_daily'],
     highlights: [
       'Jusqu’à 5 utilisateurs actifs',
       'Jusqu’à 15 tables en salle',
@@ -55,6 +55,7 @@ export const PLANS: Record<PlanId, SubscriptionPlan> = {
       'stats_daily',
       'reservations',
       'takeaway_delivery',
+      'deliveries_gps',
       'inventory',
       'suppliers',
       'stats_weekly_monthly',
@@ -62,7 +63,7 @@ export const PLANS: Record<PlanId, SubscriptionPlan> = {
     highlights: [
       'Jusqu’à 15 utilisateurs actifs',
       'Jusqu’à 60 tables + Réservations',
-      'Commandes Sur place, À emporter & Livraison',
+      'Livraisons avec livreurs & suivi GPS temps réel',
       'Gestion des stocks & alertes de rupture',
       'Fournisseurs & bons d’approvisionnement',
       'Statistiques quotidiennes, hebdomadaires & mensuelles',
@@ -84,6 +85,7 @@ export const PLANS: Record<PlanId, SubscriptionPlan> = {
       'stats_daily',
       'reservations',
       'takeaway_delivery',
+      'deliveries_gps',
       'inventory',
       'suppliers',
       'stats_weekly_monthly',
@@ -93,7 +95,7 @@ export const PLANS: Record<PlanId, SubscriptionPlan> = {
     ],
     highlights: [
       'Utilisateurs & tables illimités',
-      'Tout le forfait Pro inclus',
+      'Tout le forfait Pro + Suivi GPS inclus',
       'Rapports de performance avancés (CSV & Impression)',
       'Analyse détaillée des marges & bénéfices',
       'Support prioritaire 7j/7 & SLA 99,9%',
@@ -107,6 +109,8 @@ export const ROLE_LABELS: Record<Role, string> = {
   CASHIER: 'Caissier',
   WAITER: 'Serveur',
   KITCHEN: 'Responsable de cuisine',
+  DELIVERY_DRIVER: 'Livreur',
+  SUPER_ADMIN: 'Super Admin Plateforme',
 };
 
 export const ROLE_PERMISSIONS: Record<Role, string[]> = {
@@ -118,12 +122,14 @@ export const ROLE_PERMISSIONS: Record<Role, string[]> = {
     'reservations',
     'menu',
     'orders',
+    'deliveries',
     'payments',
     'inventory',
     'suppliers',
     'employees',
     'stats',
     'reports',
+    'audit',
     'subscription',
     'settings',
   ],
@@ -135,42 +141,28 @@ export const ROLE_PERMISSIONS: Record<Role, string[]> = {
     'reservations',
     'menu',
     'orders',
+    'deliveries',
     'payments',
     'inventory',
     'suppliers',
     'employees',
     'stats',
     'reports',
+    'audit',
     'settings',
   ],
-  CASHIER: [
-    'dashboard',
-    'pos',
-    'tables',
-    'orders',
-    'payments',
-    'stats',
-  ],
-  WAITER: [
-    'dashboard',
-    'pos',
-    'kds',
-    'tables',
-    'reservations',
-    'orders',
-  ],
-  KITCHEN: [
-    'kds',
-    'orders',
-    'inventory',
-    'menu',
-  ],
+  CASHIER: ['dashboard', 'pos', 'tables', 'orders', 'deliveries', 'payments', 'stats'],
+  WAITER: ['dashboard', 'pos', 'kds', 'tables', 'reservations', 'orders'],
+  KITCHEN: ['kds', 'orders', 'inventory', 'menu'],
+  DELIVERY_DRIVER: ['driver_portal'],
+  SUPER_ADMIN: ['super_admin'],
 };
 
 export function hasRolePermission(role: Role, perm: string): boolean {
   return ROLE_PERMISSIONS[role]?.includes(perm) ?? false;
 }
 
-export function planHasFeature(planId: PlanId, feature: string): boolean {
-  return PLANS[planId]?.features.includes(feature) ?? false;
+export function planHasFeature(planId: PlanId, feature: string, dynamicPlans?: Record<PlanId, SubscriptionPlan>): boolean {
+  const source = dynamicPlans ?? PLANS;
+  return source[planId]?.features.includes(feature) ?? false;
 }
