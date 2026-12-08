@@ -30,7 +30,7 @@ Conçue pour une utilisation quotidienne rapide en plein service sur **ordinateu
 - **Node.js 24+** (requis pour le module natif `node:sqlite`)
 
 ```bash
-git clone <url-du-depot>
+git clone https://github.com/BeCleverCoder22/RestoFlow-SaaS.git
 cd restoflow-saas
 npm install
 cp .env.example .env
